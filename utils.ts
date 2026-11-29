@@ -1304,6 +1304,10 @@ function parseLockfile(source: string): Record<string, any> {
  * specific selector first, so a repo-declared `somePkg>@nuxt/kit` pin, a catalog entry or an
  * aliased dependency can outrank the override. Because `4.x` carries the same version string as
  * the latest release, that substitution is invisible in install output.
+ *
+ * `overrides` do not rewrite `peerDependencies`, so a second copy of a first-party package can also
+ * stay in the graph through a peer edge, where no project declares it. Every resolved entry in the
+ * lockfile is checked for that reason, not just the ones a project declares.
  */
 async function reportFirstPartyResolution(
   dir: string,
@@ -1327,6 +1331,7 @@ async function reportFirstPartyResolution(
   const mismatches: string[] = []
   const unverifiable: string[] = []
   const aliased: string[] = []
+  const reported = new Set<string>()
 
   for (const [importer, entry] of Object.entries(importers)) {
     const declared = {
@@ -1352,10 +1357,36 @@ async function reportFirstPartyResolution(
         unverifiable.push(`${location} = ${resolved} (override ${override})`)
       }
       else if (!String(resolved).includes(fingerprint)) {
+        reported.add(`${name}@${resolved}`)
         mismatches.push(
           `${location} = ${resolved}, expected to contain ${fingerprint}`,
         )
       }
+    }
+  }
+
+  const lockEntries = Object.keys({ ...lock.packages, ...lock.snapshots })
+  for (const [name, override] of expected) {
+    const { fingerprint, ambiguous } = describeExpectedResolution(override)
+    if (ambiguous) {
+      continue
+    }
+    const copies = new Set(
+      lockEntries
+        .filter(key => key.startsWith(`${name}@`))
+        .map(key => key.slice(name.length + 1).replace(/\(.*$/, ''))
+        // An alias to another package (`nuxt@npm:nuxt-nightly@5x`) asks for a different package.
+        .filter(resolved =>
+          !resolved.startsWith('npm:') || resolved.startsWith(`npm:${name}@`),
+        ),
+    )
+    for (const resolved of copies) {
+      if (resolved.includes(fingerprint) || reported.has(`${name}@${resolved}`)) {
+        continue
+      }
+      mismatches.push(
+        `${name} = ${resolved}, expected to contain ${fingerprint} (reached without being declared)`,
+      )
     }
   }
 
