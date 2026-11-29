@@ -453,6 +453,14 @@ export async function runInRepo(options: RunOptions & RepoOptions) {
     await testCommand?.(pkg.scripts)
   }
   const overrides = options.overrides || {}
+  // A pin only steers the resolution of an edge that is already in the repo's graph. Tracking the
+  // names separately keeps them out of the repo's own manifest, where they would show up as direct
+  // dependencies the repo never declared.
+  const resolutionPins = new Set<string>()
+  const pinOverride = (name: string, value: string) => {
+    overrides[name] ??= value
+    resolutionPins.add(name)
+  }
   const ecosystemPackages = [
     // 'ufo',
     // 'ofetch',
@@ -468,10 +476,10 @@ export async function runInRepo(options: RunOptions & RepoOptions) {
       '@vitejs/plugin-vue-jsx',
     )
   }
-  for (const pkg of ecosystemPackages) {
-    overrides[pkg] ??= await $fetch<{ version: string }>(
-      `https://registry.npmjs.org/${pkg}/latest`,
-    ).then(r => r.version)
+  for (const ecosystemPackage of ecosystemPackages) {
+    pinOverride(ecosystemPackage, await $fetch<{ version: string }>(
+      `https://registry.npmjs.org/${ecosystemPackage}/latest`,
+    ).then(r => r.version))
   }
   if (options.release) {
     if (overrides.nuxt && overrides.nuxt !== options.release) {
@@ -552,44 +560,44 @@ export async function runInRepo(options: RunOptions & RepoOptions) {
     )
 
   if (process.env.NITRO_VERSION === 'v3 nightly') {
-    overrides.nitro ??= `npm:nitro-nightly@3x`
-    overrides.nitropack ??= `npm:nitro-nightly@3x`
-    overrides.h3 ??= `npm:h3-nightly@2.0.0-1718872656.6765a6e`
+    pinOverride('nitro', `npm:nitro-nightly@3x`)
+    pinOverride('nitropack', `npm:nitro-nightly@3x`)
+    pinOverride('h3', `npm:h3-nightly@2.0.0-1718872656.6765a6e`)
   }
   else if (process.env.NITRO_VERSION === 'v2 nightly') {
-    overrides.nitropack ??= `npm:nitropack-nightly@latest`
-    overrides.h3 ??= `npm:h3-nightly@latest`
+    pinOverride('nitropack', `npm:nitropack-nightly@latest`)
+    pinOverride('h3', `npm:h3-nightly@latest`)
   }
   else {
     const nitropackVersion = pin('nitropack')
     if (nitropackVersion) {
-      overrides.nitropack ??= nitropackVersion
+      pinOverride('nitropack', nitropackVersion)
     }
   }
 
   const unheadVersion = pin('@unhead/vue')
   if (unheadVersion) {
-    overrides['@unhead/vue'] ??= unheadVersion
-    overrides.unhead ??= unheadVersion
+    pinOverride('@unhead/vue', unheadVersion)
+    pinOverride('unhead', unheadVersion)
   }
 
   const vueResolution
     = overrides.vue === false ? false : overrides.vue || pin('vue')
-  if (vueResolution) {
-    overrides.vue ||= vueResolution
-    overrides['@vue/compiler-sfc'] ||= vueResolution
-    if (typeof vueResolution === 'string' && vueResolution.match(/^[~^]?3/)) {
-      overrides['@vue/compiler-ssr'] ||= vueResolution
-      overrides['@vue/runtime-dom'] ||= vueResolution
-      overrides['@vue/server-renderer'] ||= vueResolution
-      overrides['@vue/compiler-core'] ||= vueResolution
-      overrides['@vue/reactivity'] ||= vueResolution
-      overrides['@vue/shared'] ||= vueResolution
-      overrides['@vue/compiler-dom'] ||= vueResolution
-      overrides['@vue/runtime-core'] ||= vueResolution
+  if (typeof vueResolution === 'string') {
+    pinOverride('vue', vueResolution)
+    pinOverride('@vue/compiler-sfc', vueResolution)
+    if (vueResolution.match(/^[~^]?3/)) {
+      pinOverride('@vue/compiler-ssr', vueResolution)
+      pinOverride('@vue/runtime-dom', vueResolution)
+      pinOverride('@vue/server-renderer', vueResolution)
+      pinOverride('@vue/compiler-core', vueResolution)
+      pinOverride('@vue/reactivity', vueResolution)
+      pinOverride('@vue/shared', vueResolution)
+      pinOverride('@vue/compiler-dom', vueResolution)
+      pinOverride('@vue/runtime-core', vueResolution)
     }
   }
-  await applyPackageOverrides(dir, pkg, overrides, options.agent)
+  await applyPackageOverrides(dir, pkg, overrides, options.agent, resolutionPins)
   // TODO: temporary workaround for type failures for stricter nuxt v4 options
   if (options.nuxtMajor === 4) {
     const nuxtrc = path.join(dir, '.nuxtrc')
@@ -1099,6 +1107,7 @@ export async function applyPackageOverrides(
   pkg: any,
   overrides: Overrides = {},
   agent?: string,
+  resolutionPins: Set<string> = new Set(),
 ) {
   const useFileProtocol = (v: string) =>
     isLocalOverride(v) ? `file:${path.resolve(v)}` : v
@@ -1131,14 +1140,25 @@ export async function applyPackageOverrides(
     if (!pkg.devDependencies) {
       pkg.devDependencies = {}
     }
+    // What the suite exists to exercise has to be a declared dependency for pnpm to install it. A
+    // resolution pin does not: pnpm applies `overrides` to every edge it matches, so installing it
+    // into a repo that never asked for it only changes the repo's own install. That holds only
+    // where the overrides are mirrored into a pnpm-workspace.yaml, which is the one place pnpm
+    // reads them from.
+    const overridesReachTheGraph = fs.existsSync(
+      path.join(dir, 'pnpm-workspace.yaml'),
+    )
     const missingDeps = Object.fromEntries(
       Object.entries(overrides).filter(
-        ([name]) => !pkg.devDependencies[name] && !pkg.dependencies?.[name],
+        ([name]) =>
+          !(overridesReachTheGraph && resolutionPins.has(name))
+          && !pkg.devDependencies[name]
+          && !pkg.dependencies?.[name],
       ),
     )
     pkg.devDependencies = {
       ...pkg.devDependencies,
-      ...missingDeps, // overrides must be present in devDependencies or dependencies otherwise they may not work
+      ...missingDeps,
     }
     if (!pkg.pnpm) {
       pkg.pnpm = {}
