@@ -1070,10 +1070,11 @@ async function mirrorOverridesToPnpmWorkspace(
   removedOverrides: string[] = [],
 ) {
   const workspaceFile = path.join(dir, 'pnpm-workspace.yaml')
-  if (!fs.existsSync(workspaceFile)) {
-    return
-  }
-  const doc = YAML.parseDocument(await fs.promises.readFile(workspaceFile, 'utf-8'))
+  // pnpm 12 reads `overrides` from pnpm-workspace.yaml only, and a workspace file without a
+  // `packages` field installs just the root, so a repo without one can be given this file safely.
+  const doc = fs.existsSync(workspaceFile)
+    ? YAML.parseDocument(await fs.promises.readFile(workspaceFile, 'utf-8'))
+    : new YAML.Document({})
   for (const [name, value] of Object.entries(overrides)) {
     doc.setIn(['overrides', name], value)
   }
@@ -1141,17 +1142,12 @@ export async function applyPackageOverrides(
       pkg.devDependencies = {}
     }
     // What the suite exists to exercise has to be a declared dependency for pnpm to install it. A
-    // resolution pin does not: pnpm applies `overrides` to every edge it matches, so installing it
-    // into a repo that never asked for it only changes the repo's own install. That holds only
-    // where the overrides are mirrored into a pnpm-workspace.yaml, which is the one place pnpm
-    // reads them from.
-    const overridesReachTheGraph = fs.existsSync(
-      path.join(dir, 'pnpm-workspace.yaml'),
-    )
+    // resolution pin does not: the overrides reach pnpm-workspace.yaml, which applies them to every
+    // edge pnpm matches, so installing the pin as a dependency only changes the repo's own install.
     const missingDeps = Object.fromEntries(
       Object.entries(overrides).filter(
         ([name]) =>
-          !(overridesReachTheGraph && resolutionPins.has(name))
+          !resolutionPins.has(name)
           && !pkg.devDependencies[name]
           && !pkg.dependencies?.[name],
       ),
