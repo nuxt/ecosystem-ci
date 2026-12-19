@@ -20,7 +20,7 @@ import { execaCommand } from 'execa'
 import { $fetch } from 'ofetch'
 import { isCI } from 'std-env'
 // eslint-disable-next-line node/no-unpublished-import
-import { findMaxSatisfying, isEqual, isValid, satisfies } from 'verkit'
+import { findMaxSatisfying, getMajor, isEqual, isValid, satisfies } from 'verkit'
 import YAML from 'yaml'
 
 const isGitHubActions = !!process.env.GITHUB_ACTIONS
@@ -461,6 +461,32 @@ export async function runInRepo(options: RunOptions & RepoOptions) {
     overrides[name] ??= value
     resolutionPins.add(name)
   }
+  const { resolutions, devDependencies, workspaceConfig: nuxtWorkspaceConfig }
+    = await loadNuxtManifests(options)
+  const resolveCatalogRef = (name: string, value?: string) => {
+    if (!value?.startsWith('catalog:')) {
+      return value
+    }
+    const catalogName = value.slice('catalog:'.length) || 'default'
+    const catalog = catalogName === 'default'
+      ? nuxtWorkspaceConfig.catalog
+      : nuxtWorkspaceConfig.catalogs[catalogName]
+    const resolved = catalog?.[name]
+    if (!resolved) {
+      throw new Error(
+        `could not resolve ${value} for ${name} from nuxt pnpm-workspace.yaml catalogs`,
+      )
+    }
+    return resolved
+  }
+  const pin = (name: string) =>
+    resolveCatalogRef(
+      name,
+      devDependencies?.[name]
+      || resolutions?.[name]
+      || nuxtWorkspaceConfig.overrides[name],
+    )
+
   const ecosystemPackages = [
     // 'ufo',
     // 'ofetch',
@@ -477,9 +503,10 @@ export async function runInRepo(options: RunOptions & RepoOptions) {
     )
   }
   for (const ecosystemPackage of ecosystemPackages) {
-    pinOverride(ecosystemPackage, await $fetch<{ version: string }>(
-      `https://registry.npmjs.org/${ecosystemPackage}/latest`,
-    ).then(r => r.version))
+    pinOverride(
+      ecosystemPackage,
+      await resolveEcosystemPackageVersion(ecosystemPackage, pin(ecosystemPackage)),
+    )
   }
   if (options.release) {
     if (overrides.nuxt && overrides.nuxt !== options.release) {
@@ -532,32 +559,6 @@ export async function runInRepo(options: RunOptions & RepoOptions) {
     cd(dir) // buildOverrides changed dir, change it back
     Object.assign(overrides, localOverrides)
   }
-
-  const { resolutions, devDependencies, workspaceConfig: nuxtWorkspaceConfig }
-    = await loadNuxtManifests(options)
-  const resolveCatalogRef = (name: string, value?: string) => {
-    if (!value?.startsWith('catalog:')) {
-      return value
-    }
-    const catalogName = value.slice('catalog:'.length) || 'default'
-    const catalog = catalogName === 'default'
-      ? nuxtWorkspaceConfig.catalog
-      : nuxtWorkspaceConfig.catalogs[catalogName]
-    const resolved = catalog?.[name]
-    if (!resolved) {
-      throw new Error(
-        `could not resolve ${value} for ${name} from nuxt pnpm-workspace.yaml catalogs`,
-      )
-    }
-    return resolved
-  }
-  const pin = (name: string) =>
-    resolveCatalogRef(
-      name,
-      devDependencies?.[name]
-      || resolutions?.[name]
-      || nuxtWorkspaceConfig.overrides[name],
-    )
 
   if (process.env.NITRO_VERSION === 'v3 nightly') {
     pinOverride('nitro', `npm:nitro-nightly@3x`)
@@ -953,6 +954,21 @@ async function resolveRegistryVersion(name: string, range: string) {
     throw new Error(`could not resolve ${name}@${range} from the registry`)
   }
   return version
+}
+
+/**
+ * Pin to the latest release within the major pinned by the Nuxt checkout, so a new major of an
+ * ecosystem package is not forced onto a toolchain (for example Nitro's Rollup integration) that
+ * does not support it yet. Falls back to the latest release when Nuxt does not pin the package.
+ */
+async function resolveEcosystemPackageVersion(name: string, pinned?: string) {
+  if (!pinned) {
+    return (await $fetch<{ version: string }>(
+      `https://registry.npmjs.org/${name}/latest`,
+    )).version
+  }
+  const current = await resolveRegistryVersion(name, pinned)
+  return resolveRegistryVersion(name, `^${getMajor(current)}`)
 }
 
 function parseLockedAlias(dependency: string, locked: unknown) {
