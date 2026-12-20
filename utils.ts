@@ -1002,6 +1002,7 @@ async function preserveAliasedDependencies(
     return {}
   }
   const isOverridden = (name: string) => FIRST_PARTY_RE.test(name) && name in overrides
+  const isFirstParty = (name: string) => FIRST_PARTY_RE.test(name)
   const lock = parseLockfile(await fs.promises.readFile(lockfile, 'utf-8'))
   const preserved: Record<string, string> = {}
   const queue: { name: string, version: string }[] = []
@@ -1018,7 +1019,7 @@ async function preserveAliasedDependencies(
     const locked = { ...entry?.dependencies, ...entry?.devDependencies, ...entry?.optionalDependencies }
     const declared = { ...manifest.dependencies, ...manifest.devDependencies, ...manifest.optionalDependencies }
     for (const [name, specifier] of Object.entries(declared)) {
-      const alias = isOverridden(name) && parseAliasSpecifier(name, specifier)
+      const alias = isFirstParty(name) && parseAliasSpecifier(name, specifier)
       if (!alias) {
         continue
       }
@@ -1028,7 +1029,9 @@ async function preserveAliasedDependencies(
       const version = lockedAlias?.name === alias.name
         ? lockedAlias.version
         : await resolveRegistryVersion(alias.name, alias.range)
-      preserved[`${manifest.name}>${name}`] = `npm:${alias.name}@${version}`
+      if (isOverridden(name)) {
+        preserved[`${manifest.name}>${name}`] = `npm:${alias.name}@${version}`
+      }
       queue.push({ name: alias.name, version })
     }
   }
@@ -1050,7 +1053,7 @@ async function preserveAliasedDependencies(
     const snapshot = snapshots.get(`${name}@${version}`)
     if (snapshot) {
       for (const [dependency, reference] of Object.entries(snapshot)) {
-        const alias = isOverridden(dependency) && parseLockedAlias(dependency, reference)
+        const alias = isFirstParty(dependency) && parseLockedAlias(dependency, reference)
         if (alias) {
           aliases.push({ dependency, ...alias })
         }
@@ -1059,14 +1062,16 @@ async function preserveAliasedDependencies(
     else {
       const manifest = await $fetch<Record<string, any>>(`https://registry.npmjs.org/${name}/${version}`)
       for (const [dependency, specifier] of Object.entries({ ...manifest.peerDependencies, ...manifest.dependencies, ...manifest.optionalDependencies })) {
-        const alias = isOverridden(dependency) && parseAliasSpecifier(dependency, specifier)
+        const alias = isFirstParty(dependency) && parseAliasSpecifier(dependency, specifier)
         if (alias) {
           aliases.push({ dependency, name: alias.name, version: await resolveRegistryVersion(alias.name, alias.range) })
         }
       }
     }
     for (const alias of aliases) {
-      preserved[`${name}>${alias.dependency}`] ??= `npm:${alias.name}@${alias.version}`
+      if (isOverridden(alias.dependency)) {
+        preserved[`${name}>${alias.dependency}`] ??= `npm:${alias.name}@${alias.version}`
+      }
       queue.push({ name: alias.name, version: alias.version })
     }
   }
