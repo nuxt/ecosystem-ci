@@ -7,5 +7,6 @@ export async function test(options: RunOptions) {
     repo: 'nuxt/content',
     build: ['dev:prepare', 'prepack'],
     test: ['test'],
+    ...options.nuxtMajor >= 5 && { overrides: { nitro: true } },
   })
 }

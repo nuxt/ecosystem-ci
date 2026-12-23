@@ -231,20 +231,29 @@ function toCommand(
   }
 }
 
-const PKG_PR_NEW_BASE = 'https://pkg.pr.new'
+// nuxt publishes a continuous release for every commit and PR head to pkg.pr.new
+const PKG_PR_NEW_BASE = 'https://pkg.pr.new/nuxt/nuxt'
 
-// nuxt publishes a continuous release for every commit and PR head to
-// pkg.pr.new (in compact mode, so clean `<pkg>@<sha>` urls resolve). These are
-// the packages published from the nuxt/nuxt monorepo.
-const PKG_PR_NEW_PACKAGES = [
-  'nuxt',
-  '@nuxt/kit',
-  '@nuxt/nitro-server',
-  '@nuxt/schema',
-  '@nuxt/vite-builder',
-  '@nuxt/webpack-builder',
-  '@nuxt/rspack-builder',
-]
+// packages published from the nuxt/nuxt monorepo, with their directories in it
+const NUXT_PACKAGES: Record<string, string> = {
+  'nuxt': 'packages/nuxt',
+  '@nuxt/kit': 'packages/kit',
+  '@nuxt/nitro-server': 'packages/nitro-server',
+  '@nuxt/schema': 'packages/schema',
+  '@nuxt/vite-builder': 'packages/vite',
+  '@nuxt/webpack-builder': 'packages/webpack',
+  '@nuxt/rspack-builder': 'packages/rspack',
+}
+
+// packages that only some nuxt majors publish, overridden wherever a project uses them but not
+// installed into every project
+const NUXT_OPTIONAL_PACKAGES: Record<string, string> = {
+  '@nuxt/nitro-compat': 'packages/nitro-compat',
+  '@nuxt/nitro-v3-server': 'packages/nitro-v3-server',
+  '@nuxt/nitropack-server': 'packages/nitropack-server',
+  '@nuxt/rsbuild-builder': 'packages/rsbuild',
+  '@nuxt/vite-server': 'packages/vite-server',
+}
 
 /**
  * Resolve the commit sha a build-from-source run targets without cloning: an
@@ -285,6 +294,37 @@ async function resolveCommitSha(options: CommandOptions): Promise<string | null>
   return null
 }
 
+async function isAvailable(url: string): Promise<boolean> {
+  try {
+    await $fetch(url, { method: 'HEAD' })
+    return true
+  }
+  catch {
+    return false
+  }
+}
+
+async function fetchNuxtMajor(repo: string, ref: string): Promise<number> {
+  // raw.githubusercontent serves package.json as text/plain, so parse it
+  // ourselves rather than relying on ofetch's content-type detection
+  const { version } = await $fetch<{ version: string }>(
+    `https://raw.githubusercontent.com/${repo}/${ref}/packages/nuxt/package.json`,
+    { responseType: 'json' },
+  )
+  return parseMajorVersion(version)
+}
+
+/** Look up the nuxt major a run targets without cloning or building nuxt. */
+export async function resolveNuxtMajor(options: CommandOptions): Promise<number> {
+  if (options.release) {
+    return parseMajorVersion(options.release)
+  }
+  return fetchNuxtMajor(
+    options.repo || 'nuxt/nuxt',
+    options.commit || options.tag || options.branch || '4.x',
+  )
+}
+
 /**
  * Probe pkg.pr.new for a continuous release matching the resolved commit and,
  * if present, return the sha and nuxt major to use as overrides. Returns null
@@ -307,22 +347,13 @@ export async function resolvePkgPrNew(
     return null
   }
   const url = `${PKG_PR_NEW_BASE}/nuxt@${sha}`
-  try {
-    await $fetch(url, { method: 'HEAD' })
-  }
-  catch {
+  if (!await isAvailable(url)) {
     return null
   }
   const repo = options.repo || 'nuxt/nuxt'
   let nuxtMajor: number
   try {
-    // raw.githubusercontent serves package.json as text/plain, so parse it
-    // ourselves rather than relying on ofetch's content-type detection
-    const { version } = await $fetch<{ version: string }>(
-      `https://raw.githubusercontent.com/${repo}/${sha}/packages/nuxt/package.json`,
-      { responseType: 'json' },
-    )
-    nuxtMajor = parseMajorVersion(version)
+    nuxtMajor = await fetchNuxtMajor(repo, sha)
   }
   catch {
     return null
@@ -519,18 +550,25 @@ export async function runInRepo(options: RunOptions & RepoOptions) {
     }
   }
   else if (options.prNew) {
-    for (const name of PKG_PR_NEW_PACKAGES) {
+    for (const name in NUXT_PACKAGES) {
       overrides[name] ??= `${PKG_PR_NEW_BASE}/${name}@${options.prNew}`
+    }
+    for (const name in NUXT_OPTIONAL_PACKAGES) {
+      const url = `${PKG_PR_NEW_BASE}/${name}@${options.prNew}`
+      if (await isAvailable(url)) {
+        pinOverride(name, url)
+      }
     }
   }
   else if (options.nightly) {
-    overrides.nuxt ??= `npm:nuxt-nightly@${options.nightly}`
-    overrides['@nuxt/kit'] ??= `npm:@nuxt/kit-nightly@${options.nightly}`
-    overrides['@nuxt/schema'] ??= `npm:@nuxt/schema-nightly@${options.nightly}`
-    overrides['@nuxt/vite-builder'] ??= `npm:@nuxt/vite-builder-nightly@${options.nightly}`
-    overrides['@nuxt/nitro-server'] ??= `npm:@nuxt/nitro-server-nightly@${options.nightly}`
-    overrides['@nuxt/webpack-builder']
-      ??= `npm:@nuxt/webpack-builder-nightly@${options.nightly}`
+    for (const name in NUXT_PACKAGES) {
+      overrides[name] ??= `npm:${name}-nightly@${options.nightly}`
+    }
+    for (const name in NUXT_OPTIONAL_PACKAGES) {
+      if (await isAvailable(`https://registry.npmjs.org/${name}-nightly/${options.nightly}`)) {
+        pinOverride(name, `npm:${name}-nightly@${options.nightly}`)
+      }
+    }
   }
   else {
     // if (pkg.name !== 'nuxi') {
@@ -541,16 +579,37 @@ export async function runInRepo(options: RunOptions & RepoOptions) {
     // }
 
     const packed = await packNuxtPackages(options.nuxtPath, {
-      'nuxt': 'packages/nuxt',
-      '@nuxt/kit': 'packages/kit',
-      '@nuxt/schema': 'packages/schema',
-      '@nuxt/vite-builder': 'packages/vite',
-      '@nuxt/nitro-server': 'packages/nitro-server',
-      '@nuxt/webpack-builder': 'packages/webpack',
-      '@nuxt/rspack-builder': 'packages/rspack',
+      ...NUXT_PACKAGES,
+      ...NUXT_OPTIONAL_PACKAGES,
     })
     for (const [name, tarball] of Object.entries(packed)) {
-      overrides[name] ??= `file:${tarball}`
+      if (name in NUXT_PACKAGES) {
+        overrides[name] ??= `file:${tarball}`
+      }
+      else {
+        pinOverride(name, `file:${tarball}`)
+      }
+    }
+  }
+
+  if (options.nuxtMajor >= 5) {
+    const nitroVersion = process.env.NITRO_VERSION === 'v3 nightly'
+      ? 'npm:nitro-nightly@latest'
+      : pin('nitro')
+    if (nitroVersion) {
+      if (overrides.nitro === true) {
+        overrides.nitro = nitroVersion
+      }
+      else {
+        pinOverride('nitro', nitroVersion)
+      }
+    }
+    // `nitropack` in a Nuxt 5 project selects `@nuxt/nitropack-server`, which nuxt does not ship
+    if (pkg.dependencies?.nitropack || pkg.devDependencies?.nitropack) {
+      if (options.release) {
+        overrides['@nuxt/nitropack-server'] ??= options.release
+      }
+      resolutionPins.delete('@nuxt/nitropack-server')
     }
   }
 
@@ -560,14 +619,16 @@ export async function runInRepo(options: RunOptions & RepoOptions) {
     Object.assign(overrides, localOverrides)
   }
 
-  if (process.env.NITRO_VERSION === 'v3 nightly') {
+  if (process.env.NITRO_VERSION === 'v3 nightly' && options.nuxtMajor < 5) {
     pinOverride('nitro', `npm:nitro-nightly@3x`)
     pinOverride('nitropack', `npm:nitro-nightly@3x`)
     pinOverride('h3', `npm:h3-nightly@2.0.0-1718872656.6765a6e`)
   }
   else if (process.env.NITRO_VERSION === 'v2 nightly') {
     pinOverride('nitropack', `npm:nitropack-nightly@latest`)
-    pinOverride('h3', `npm:h3-nightly@latest`)
+    if (options.nuxtMajor < 5) {
+      pinOverride('h3', `npm:h3-nightly@latest`)
+    }
   }
   else {
     const nitropackVersion = pin('nitropack')
@@ -598,7 +659,14 @@ export async function runInRepo(options: RunOptions & RepoOptions) {
       pinOverride('@vue/runtime-core', vueResolution)
     }
   }
-  await applyPackageOverrides(dir, pkg, overrides, options.agent, resolutionPins)
+  await applyPackageOverrides(dir, pkg, overrides, options.agent, resolutionPins, options.nuxtMajor)
+  for (const installDir of options.installDirs ?? []) {
+    const nestedDir = path.join(dir, installDir)
+    const nestedPkg = JSON.parse(await fs.promises.readFile(path.join(nestedDir, 'package.json'), 'utf-8'))
+    cd(nestedDir)
+    await applyPackageOverrides(nestedDir, nestedPkg, overrides, options.agent, resolutionPins, options.nuxtMajor)
+    cd(dir)
+  }
   // TODO: temporary workaround for type failures for stricter nuxt v4 options
   if (options.nuxtMajor === 4) {
     const nuxtrc = path.join(dir, '.nuxtrc')
@@ -861,6 +929,8 @@ async function relaxPnpmInstallPolicy(dir: string) {
   doc.set('minimumReleaseAge', 0)
   doc.set('blockExoticSubdeps', false)
   doc.set('strictDepBuilds', false)
+  // the manifests written here are newer than the lockfile, which pnpm would reject before a script
+  doc.set('verifyDepsBeforeRun', false)
   // `patchedDependencies` keys pin an exact version, so overriding first-party
   // packages can move a transitive dependency off the patched version and make
   // pnpm fail the install with ERR_PNPM_UNUSED_PATCH.
@@ -899,7 +969,7 @@ function readPnpmWorkspaceConfig(dir: string): PnpmWorkspaceConfig {
   }
 }
 
-const FIRST_PARTY_RE = /^(?:nuxt|@nuxt\/[a-z-]+)$/
+const FIRST_PARTY_RE = /^(?:nuxt|@nuxt\/[a-z0-9-]+)$/
 
 /**
  * Drop repo overrides that pnpm would prefer over ours: version-ranged selectors (`unhead@>=3`)
@@ -991,11 +1061,12 @@ function parseLockedAlias(dependency: string, locked: unknown) {
  * (falling back to the registry) with `parent>dependency` overrides. pnpm applies a bare
  * override to aliased dependencies too; a parent selector takes precedence and matches the
  * parent's real package name. Unversioned parent selectors replace any the repo declares for the
- * same dependency.
+ * same dependency. Aliases on the major under test are overridden like any other dependency.
  */
 async function preserveAliasedDependencies(
   dir: string,
   overrides: Record<string, string>,
+  nuxtMajor?: number,
 ) {
   const lockfile = path.join(dir, 'pnpm-lock.yaml')
   if (!fs.existsSync(lockfile)) {
@@ -1029,6 +1100,9 @@ async function preserveAliasedDependencies(
       const version = lockedAlias?.name === alias.name
         ? lockedAlias.version
         : await resolveRegistryVersion(alias.name, alias.range)
+      if (getMajor(version) === nuxtMajor) {
+        continue
+      }
       if (isOverridden(name)) {
         preserved[`${manifest.name}>${name}`] = `npm:${alias.name}@${version}`
       }
@@ -1130,6 +1204,7 @@ export async function applyPackageOverrides(
   overrides: Overrides = {},
   agent?: string,
   resolutionPins: Set<string> = new Set(),
+  nuxtMajor?: number,
 ) {
   const useFileProtocol = (v: string) =>
     isLocalOverride(v) ? `file:${path.resolve(v)}` : v
@@ -1203,6 +1278,7 @@ export async function applyPackageOverrides(
     const preservedAliases = await preserveAliasedDependencies(
       dir,
       overrides as Record<string, string>,
+      nuxtMajor,
     )
     Object.assign(pkg.pnpm.overrides, preservedAliases)
     const removedOverrides = strippedOverrides.filter(key => !(key in preservedAliases))
@@ -1546,6 +1622,9 @@ async function packNuxtPackages(
   try {
     for (const [name, relativeDir] of Object.entries(packages)) {
       const packageDir = path.join(nuxtRoot, relativeDir)
+      if (!fs.existsSync(packageDir)) {
+        continue
+      }
       cd(packageDir)
       const stdout = await $`pnpm pack --pack-destination ${destination}`
       const printed = stdout

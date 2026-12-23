@@ -123,13 +123,33 @@ jobs:
             })
             return comment.id
 
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # to clone the repo
+    outputs:
+      suites: ${{ steps.plan.outputs.suites }}
+      skipped: ${{ steps.plan.outputs.skipped }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2
+        with:
+          install: false
+      - run: pnpm i --frozen-lockfile || pnpm i --frozen-lockfile
+      - run: pnpm test plan --repo "$REPO" --commit "$COMMIT" $(if [ "$SUITE" != "-" ]; then echo "$SUITE"; fi)
+        id: plan
+        env:
+          REPO: ${{ inputs.repo }}
+          COMMIT: ${{ inputs.commit }}
+          SUITE: ${{ inputs.suite }}
+
   execute-selected-suite:
     timeout-minutes: 30
     runs-on: ubuntu-latest
-    needs: init
-    if: 'inputs.suite != ''-'''
-    outputs:
-      ref: ${{ steps.get-ref.outputs.ref }}
+    needs: [init, plan]
+    if: inputs.suite != '-' && needs.plan.outputs.suites != '[]'
     permissions:
       contents: read # to clone the repo
     steps:
@@ -160,57 +180,17 @@ jobs:
           NUXT_UI_PRO_TOKEN: ${{ secrets.NUXT_UI_PRO_TOKEN }}
           NUXT_UI_PRO_LICENSE: ${{ secrets.NUXT_UI_PRO_TOKEN }}
           NITRO_VERSION: ${{ inputs.nitro }}
-      - id: get-ref
-        if: always()
-        run: |
-          ref=$(git log -1 --pretty=format:%H)
-          echo "ref=$ref" >> $GITHUB_OUTPUT
-        working-directory: workspace/nuxt
 
   execute-all:
     timeout-minutes: 30
     runs-on: ubuntu-latest
-    needs: init
-    if: 'inputs.suite == ''-'''
-    outputs:
-      ref: ${{ steps.get-ref.outputs.ref }}
+    needs: [init, plan]
+    if: inputs.suite == '-' && needs.plan.outputs.suites != '[]'
     permissions:
       contents: read # to clone the repo
     strategy:
       matrix:
-        suite:
-          - starter
-          - content
-          - ui
-          - image
-          - pinia
-          - examples
-          - example-layers-monorepo
-          - bridge
-          - nuxt-com
-          - vite-pwa
-          - docus
-          - og-image
-          # histoire builds with `moduleResolution: node`, which cannot resolve vite 8's types
-          # - histoire
-          - elk
-          - devtools
-          - fonts
-          - scripts
-          - icon
-          - cli
-          - test-utils
-          - module-builder
-          - sanity-module
-          - tailwindcss
-          - sitemap
-          - i18n-module
-          # - werewolves-assistant
-          # the app pins `@nuxt/image@^1`, which no longer typechecks against current unhead,
-          # and its tests do not yet compile against v2's generic component types
-          # - antoine-zanardi-portfolio
-          - storybook
-          - npmx
+        suite: ${{ fromJSON(needs.plan.outputs.suites) }}
       fail-fast: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -240,16 +220,10 @@ jobs:
           NITRO_VERSION: ${{ inputs.nitro }}
           NUXT_UI_PRO_TOKEN: ${{ secrets.NUXT_UI_PRO_TOKEN }}
           NUXT_UI_PRO_LICENSE: ${{ secrets.NUXT_UI_PRO_TOKEN }}
-      - id: get-ref
-        if: always()
-        run: |
-          ref=$(git log -1 --pretty=format:%H)
-          echo "ref=$ref" >> $GITHUB_OUTPUT
-        working-directory: workspace/nuxt
 
   update-comment:
     runs-on: ubuntu-latest
-    needs: [init, execute-selected-suite, execute-all]
+    needs: [init, plan, execute-selected-suite, execute-all]
     if: always()
     permissions: {}
     steps:
@@ -264,14 +238,14 @@ jobs:
           permission-pull-requests: write # to update the comment on the nuxt PR
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          EXECUTE_ALL_REF: ${{ needs.execute-all.outputs.ref }}
-          EXECUTE_SELECTED_REF: ${{ needs.execute-selected-suite.outputs.ref }}
+          SKIPPED: ${{ needs.plan.outputs.skipped }}
           COMMENT_ID: ${{ needs.init.outputs.comment-id }}
         with:
           github-token: ${{ steps.generate-token.outputs.token }}
           script: |
             const mainRepoName = 'nuxt'
-            const ref = process.env.EXECUTE_ALL_REF || process.env.EXECUTE_SELECTED_REF
+            const ref = context.payload.inputs.commit
+            const skipped = JSON.parse(process.env.SKIPPED || '[]')
             const refLink = `[\`${ref.slice(0, 7)}\`](${context.serverUrl}/${context.repo.owner}/${mainRepoName}/pull/${context.payload.inputs.prNumber}/commits/${ref})`
 
             const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRun({
@@ -283,7 +257,9 @@ jobs:
 
             const selectedSuite = context.payload.inputs.suite
             let results
-            if (selectedSuite !== "-") {
+            if (skipped.some(({ suite }) => suite === selectedSuite)) {
+              results = []
+            } else if (selectedSuite !== "-") {
               const { conclusion, html_url } = jobs.find(job => job.name === "execute-selected-suite")
               results = [{ suite: selectedSuite, conclusion, link: html_url }]
             } else {
@@ -318,11 +294,14 @@ jobs:
             const latestScheduledRun = workflow_runs.find(run => run.event === "schedule" && run.status === "completed")
 
             // get the jobs for the latest scheduled run
-            const { data: { jobs: scheduledJobs } } = await github.rest.actions.listJobsForWorkflowRun({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              run_id: latestScheduledRun.id
-            });
+            const scheduledJobs = latestScheduledRun
+              ? (await github.rest.actions.listJobsForWorkflowRun({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  run_id: latestScheduledRun.id,
+                  per_page: 100
+                })).data.jobs
+              : []
             const scheduledResults = scheduledJobs
               .filter(job => job.name.startsWith('test-ecosystem '))
               .map(job => {
@@ -341,7 +320,7 @@ jobs:
               else {
                 const firstColumn = current.suite
                 const secondColumn = `${conclusionEmoji[current.conclusion]} [${current.conclusion}](${current.link})`
-                const thirdColumn = `${conclusionEmoji[latest.conclusion]} [${latest.conclusion}](${latest.link})`
+                const thirdColumn = latest.conclusion ? `${conclusionEmoji[latest.conclusion]} [${latest.conclusion}](${latest.link})` : '-'
 
                 rows.push(`| ${firstColumn} | ${secondColumn} | ${thirdColumn} |`)
               }
@@ -352,14 +331,22 @@ jobs:
 
             `
             if (rows.length > 0) {
-              body += `| suite | result | [latest scheduled](${latestScheduledRun.html_url}) |
+              body += `| suite | result | ${latestScheduledRun ? `[latest scheduled](${latestScheduledRun.html_url})` : 'latest scheduled'} |
             |-------|--------|----------------|
             ${rows.join("\n")}
 
             ${conclusionEmoji.success} ${successfulSuitesWithoutChanges.join(", ")}
             `
-            } else {
+            } else if (successfulSuitesWithoutChanges.length > 0) {
               body += `${conclusionEmoji.success} ${successfulSuitesWithoutChanges.join(", ")}
+            `
+            }
+
+            if (skipped.length > 0) {
+              body += `
+            | skipped suite | reason |
+            |-------|--------|
+            ${skipped.map(({ suite, reason }) => `| ${suite} | ${reason} |`).join("\n")}
             `
             }
 

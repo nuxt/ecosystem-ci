@@ -8,5 +8,8 @@ export async function test(options: RunOptions) {
     build: ['dev:prepare', 'build'],
     beforeTest: 'pnpm playwright-core install chromium',
     test: ['typecheck', 'test'],
+    ...options.nuxtMajor >= 5 && {
+      test: ['pnpm vitest run nuxt5'],
+    },
   })
 }

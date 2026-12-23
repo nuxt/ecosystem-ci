@@ -8,5 +8,11 @@ export async function test(options: RunOptions) {
     branch: 'main',
     build: ['build'],
     test: 'test',
+    ...options.nuxtMajor >= 5 && {
+      installDirs: ['test/fixtures/nuxt5'],
+      build: [],
+      test: ['test:nuxt5'],
+      overrides: { nitro: true },
+    },
   })
 }

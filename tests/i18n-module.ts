@@ -13,5 +13,9 @@ export async function test(options: RunOptions) {
     repo: 'nuxt-modules/i18n',
     build: ['build'],
     test: ['test'],
+    ...options.nuxtMajor >= 5 && {
+      build: ['build', 'pnpm -C playground-v5 exec nuxt prepare'],
+      test: ['pnpm vitest run specs/nuxt_v5.spec.ts'],
+    },
   })
 }

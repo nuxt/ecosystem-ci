@@ -11,6 +11,7 @@ export async function test(options: RunOptions) {
     overrides: {
       esbuild: 'latest',
       h3: false,
+      ...options.nuxtMajor >= 5 && { 'nitro': true, 'vue-router': '^5.5.1' },
     },
   })
 }

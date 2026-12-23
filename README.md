@@ -41,7 +41,34 @@ See [docs/pr-comment-setup.md](./docs/pr-comment-setup.md) for how to setup this
 # how to add a new integration test
 
 - check out the existing [tests](./tests) and add one yourself. Thanks to some utilities it is really easy
-- once you are confident the suite works, add it to the lists of suites in the [workflows](../../actions/)
+- once you are confident the suite works, add it to the `suite` input of the [workflows](../../actions/) that run a single suite
+
+## Nuxt majors
+
+A suite runs against every Nuxt major unless it exports a reason to skip one. `pnpm test plan --branch main` lists what runs and what is skipped.
+
+```ts
+export const skip = {
+  4: 'npmx.dev only runs on Nuxt 5',
+}
+```
+
+Use `options.nuxtMajor` to test a different branch, playground or command on one major:
+
+```ts
+await runInRepo({
+  ...options,
+  repo: 'nuxt/icon',
+  build: ['dev:prepare', 'build'],
+  test: ['typecheck', 'test'],
+  ...options.nuxtMajor >= 5 && {
+    test: ['pnpm vitest run nuxt5'],
+  },
+})
+```
+
+- `installDirs` lists directories with their own lockfile, such as a Nuxt 5 fixture outside the workspace, so that the overrides reach them too.
+- `overrides: { nitro: true }` installs `nitro` in a repository that does not declare it, which Nuxt 5 needs to build.
 
 # reporting results
 

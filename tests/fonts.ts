@@ -10,5 +10,9 @@ export async function test(options: RunOptions) {
     overrides: {
       esbuild: 'latest',
     },
+    ...options.nuxtMajor >= 5 && {
+      build: ['pnpm nuxt-module-build build --stub', 'pnpm nuxt-module-build prepare', 'pnpm -C playgrounds/nuxt5 exec nuxt prepare'],
+      test: ['pnpm vitest run nuxt5'],
+    },
   })
 }

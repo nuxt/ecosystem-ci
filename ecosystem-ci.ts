@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 
+import * as actionsCore from '@actions/core'
 import { cac } from 'cac'
 import {
   bisectNuxt,
@@ -10,6 +11,7 @@ import {
   getNuxtNightlyVersion,
   parseMajorVersion,
   parseNuxtMajor,
+  resolveNuxtMajor,
   resolvePkgPrNew,
   setupEnvironment,
   setupNuxtRepo,
@@ -74,6 +76,46 @@ cli
     }
     for (const suite of suitesToRun) {
       await run(suite, runOptions)
+    }
+  })
+
+cli
+  .command('plan [...suites]', 'list the suites that run and those that are skipped')
+  .option('--repo <repo>', 'nuxt repository to use', { default: 'nuxt/nuxt' })
+  .option('--branch <branch>', 'nuxt branch to use', { default: '4.x' })
+  .option('--tag <tag>', 'nuxt tag to use')
+  .option('--commit <commit>', 'nuxt commit sha to use')
+  .option('--release <version>', 'nuxt release to use from npm registry')
+  .action(async (suites, options: CommandOptions) => {
+    const { root } = await setupEnvironment()
+    const nuxtMajor = await resolveNuxtMajor(options)
+    const run: string[] = []
+    const skipped: { suite: string, reason: string }[] = []
+    for (const suite of getSuitesToRun(suites, root)) {
+      const reason = await getSkipReason(suite, nuxtMajor)
+      if (reason) {
+        skipped.push({ suite, reason })
+      }
+      else {
+        run.push(suite)
+      }
+    }
+    console.log(`nuxt ${nuxtMajor}: running ${run.join(', ') || 'no suites'}`)
+    for (const { suite, reason } of skipped) {
+      console.log(`skipped ${suite}: ${reason}`)
+    }
+    if (process.env.GITHUB_ACTIONS) {
+      actionsCore.setOutput('suites', run)
+      actionsCore.setOutput('skipped', skipped)
+      if (skipped.length) {
+        await actionsCore.summary
+          .addHeading(`Skipped on Nuxt ${nuxtMajor}`, 3)
+          .addTable([
+            [{ data: 'suite', header: true }, { data: 'reason', header: true }],
+            ...skipped.map(({ suite, reason }) => [suite, reason]),
+          ])
+          .write()
+      }
     }
   })
 
@@ -198,7 +240,17 @@ cli
 cli.help()
 cli.parse()
 
+async function getSkipReason(suite: string, nuxtMajor: number): Promise<string | undefined> {
+  const { skip } = await import(`./tests/${suite}.ts`)
+  return typeof skip === 'string' ? skip : skip?.[nuxtMajor]
+}
+
 async function run(suite: string, options: RunOptions) {
+  const reason = await getSkipReason(suite, options.nuxtMajor)
+  if (reason) {
+    console.warn(`skipped ${suite} on nuxt ${options.nuxtMajor}: ${reason}`)
+    return
+  }
   const { test } = await import(`./tests/${suite}.ts`)
   await test({
     ...options,

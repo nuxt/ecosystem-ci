@@ -7,5 +7,6 @@ export async function test(options: RunOptions) {
     repo: 'nuxt/example-layers-monorepo',
     build: ['prepare'],
     test: ['pnpm run -r typecheck'],
+    ...options.nuxtMajor >= 5 && { overrides: { nitro: true } },
   })
 }

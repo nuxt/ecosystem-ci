@@ -98,7 +98,31 @@ on:
 permissions: {}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # to clone the repo
+    outputs:
+      suites: ${{ steps.plan.outputs.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2
+        with:
+          install: false
+      - run: pnpm i --frozen-lockfile || pnpm i --frozen-lockfile
+      - run: pnpm test plan "--$REF_TYPE" "$REF" --repo "$REPO" "$SUITE"
+        id: plan
+        env:
+          REF_TYPE: ${{ inputs.refType }}
+          REF: ${{ inputs.ref }}
+          REPO: ${{ inputs.repo }}
+          SUITE: ${{ inputs.suite }}
+
   execute-selected-suite:
+    needs: plan
+    if: needs.plan.outputs.suites != '[]'
     timeout-minutes: 30
     runs-on: ubuntu-latest
     permissions:

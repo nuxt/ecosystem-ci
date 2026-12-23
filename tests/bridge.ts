@@ -1,6 +1,13 @@
 import type { RunOptions } from '../types.ts'
 import { runInRepo } from '../utils.ts'
 
+const reason = 'Nuxt Bridge runs on Nuxt 2 with `@nuxt/kit` v3'
+
+export const skip = {
+  4: reason,
+  5: reason,
+}
+
 export async function test(options: RunOptions) {
   await runInRepo({
     ...options,

@@ -7,5 +7,9 @@ export async function test(options: RunOptions) {
     repo: 'nuxt-modules/sanity',
     build: ['dev:prepare', 'build'],
     test: ['test'],
+    ...options.nuxtMajor >= 5 && {
+      build: ['dev:prepare:v5', 'build'],
+      test: ['pnpm vitest run --project e2e v5'],
+    },
   })
 }

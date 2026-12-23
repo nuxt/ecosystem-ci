@@ -2,6 +2,9 @@
 name: nuxt-ecosystem-ci
 
 env:
+  REF_TYPE: ${{ inputs.refType || github.event.client_payload.refType || 'branch' }}
+  REF: ${{ inputs.ref || github.event.client_payload.ref || '4.x' }}
+  REPO: ${{ inputs.repo || github.event.client_payload.repo || 'nuxt/nuxt' }}
   # 7 GiB by default on GitHub, setting to 6 GiB
   # https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners#supported-runners-and-hardware-resources
   NODE_OPTIONS: --max-old-space-size=6144
@@ -60,46 +63,32 @@ on:
 permissions: {}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # to clone the repo
+    outputs:
+      suites: ${{ steps.plan.outputs.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2
+        with:
+          install: false
+      - run: pnpm i --frozen-lockfile || pnpm i --frozen-lockfile
+      - run: pnpm test plan "--$REF_TYPE" "$REF" --repo "$REPO"
+        id: plan
+
   test-ecosystem:
+    needs: plan
     timeout-minutes: 30
     runs-on: ubuntu-latest
     permissions:
       contents: read # to clone the repo
     strategy:
       matrix:
-        suite:
-          - starter
-          - content
-          - ui
-          - image
-          - pinia
-          - examples
-          - example-layers-monorepo
-          - bridge
-          - nuxt-com
-          - vite-pwa
-          - docus
-          - og-image
-          # histoire builds with `moduleResolution: node`, which cannot resolve vite 8's types
-          # - histoire
-          - elk
-          - devtools
-          - fonts
-          - scripts
-          - icon
-          - cli
-          - test-utils
-          - module-builder
-          - sanity-module
-          - tailwindcss
-          - sitemap
-          - i18n-module
-          # - werewolves-assistant
-          # the app pins `@nuxt/image@^1`, which no longer typechecks against current unhead,
-          # and its tests do not yet compile against v2's generic component types
-          # - antoine-zanardi-portfolio
-          - storybook
-          - npmx
+        suite: ${{ fromJSON(needs.plan.outputs.suites) }}
       fail-fast: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,34 +105,23 @@ jobs:
           deno-version: v2.9.8
       - run: pnpm i --frozen-lockfile || pnpm i --frozen-lockfile
         id: install
-      - if: ${{ !(matrix.suite == 'bridge' && (inputs.ref ||
-          github.event.client_payload.ref || '4.x') == '4.x') }}
-        run: >-
+      - run: >-
           pnpm test "--$REF_TYPE" "$REF" --repo "$REPO" $(if [ -n "$NITRO_REF"
           ]; then echo "--nitro-ref $NITRO_REF"; fi) $(if [ -n "$H3_REF" ]; then
           echo "--h3-ref $H3_REF"; fi) "${{ matrix.suite }}"
         id: ecosystem-ci-run
         env:
-          REF_TYPE: ${{ inputs.refType || github.event.client_payload.refType || 'branch'
-            }}
-          REF: ${{ inputs.ref || github.event.client_payload.ref || '4.x' }}
-          REPO: ${{ inputs.repo || github.event.client_payload.repo || 'nuxt/nuxt' }}
           NITRO_REF: ${{ inputs.nitroRef || '' }}
           H3_REF: ${{ inputs.h3Ref || '' }}
           NUXT_UI_PRO_TOKEN: ${{ secrets.NUXT_UI_PRO_TOKEN }}
           NUXT_UI_PRO_LICENSE: ${{ secrets.NUXT_UI_PRO_TOKEN }}
           NITRO_VERSION: ${{ inputs.nitro || 'v2 latest' }}
 
-      - if: always() && steps.install.outcome == 'success' && !(matrix.suite == 'bridge'
-          && (inputs.ref || github.event.client_payload.ref || '4.x') == '4.x')
+      - if: always() && steps.install.outcome == 'success'
         run: node --experimental-strip-types --disable-warning=ExperimentalWarning
           discord-webhook.ts
         env:
           WORKFLOW_NAME: ci
-          REF_TYPE: ${{ inputs.refType || github.event.client_payload.refType || 'branch'
-            }}
-          REF: ${{ inputs.ref || github.event.client_payload.ref || '4.x' }}
-          REPO: ${{ inputs.repo || github.event.client_payload.repo || 'nuxt/nuxt' }}
           SUITE: ${{ matrix.suite }}
           STATUS: ${{ job.status }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

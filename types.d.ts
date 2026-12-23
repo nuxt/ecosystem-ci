@@ -29,6 +29,8 @@ export interface RunOptions {
   beforeInstall?: Task | Task[]
   beforeBuild?: Task | Task[]
   beforeTest?: Task | Task[]
+  /** directories with their own lockfile that the overrides are applied to as well */
+  installDirs?: string[]
 }
 
 type Task = string | { script: string, args?: string[] } | (() => Promise<any>)

@@ -9,6 +9,7 @@ export async function test(options: RunOptions) {
     test: ['test'],
     overrides: {
       'pkg-types': '^2.3.1',
+      ...options.nuxtMajor >= 5 && { nitro: true },
     },
   })
 }
