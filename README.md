@@ -6,7 +6,7 @@ This repository is used to run integration tests for Nuxt ecosystem projects
 
 ### scheduled
 
-Workflows are scheduled to run automatically every Monday, Wednesday and Friday
+Workflows are scheduled to run automatically every Monday, Wednesday and Friday, against `4.x` and `main`
 
 ### manually
 

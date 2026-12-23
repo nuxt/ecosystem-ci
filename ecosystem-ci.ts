@@ -105,6 +105,7 @@ cli
       console.log(`skipped ${suite}: ${reason}`)
     }
     if (process.env.GITHUB_ACTIONS) {
+      actionsCore.setOutput('major', nuxtMajor)
       actionsCore.setOutput('suites', run)
       actionsCore.setOutput('skipped', skipped)
       if (skipped.length) {

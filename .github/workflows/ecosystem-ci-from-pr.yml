@@ -128,6 +128,7 @@ jobs:
     permissions:
       contents: read # to clone the repo
     outputs:
+      major: ${{ steps.plan.outputs.major }}
       suites: ${{ steps.plan.outputs.suites }}
       skipped: ${{ steps.plan.outputs.skipped }}
     steps:
@@ -238,6 +239,7 @@ jobs:
           permission-pull-requests: write # to update the comment on the nuxt PR
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
+          NUXT_MAJOR: ${{ needs.plan.outputs.major }}
           SKIPPED: ${{ needs.plan.outputs.skipped }}
           COMMENT_ID: ${{ needs.init.outputs.comment-id }}
         with:
@@ -289,9 +291,12 @@ jobs:
               workflow_id: 'ecosystem-ci.yml'
             });
 
+            // each branch has its own schedule, and the branch is part of the run name
+            const scheduledBranch = Number(process.env.NUXT_MAJOR) >= 5 ? 'main' : '4.x'
+
             // for simplity, we only take the latest completed scheduled run
             // otherwise we would have to check the inputs for every maunally triggerred runs, which is an overkill
-            const latestScheduledRun = workflow_runs.find(run => run.event === "schedule" && run.status === "completed")
+            const latestScheduledRun = workflow_runs.find(run => run.event === "schedule" && run.status === "completed" && run.display_title.endsWith(`(${scheduledBranch})`))
 
             // get the jobs for the latest scheduled run
             const scheduledJobs = latestScheduledRun
