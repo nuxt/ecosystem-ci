@@ -5,12 +5,12 @@
   "devEngines": {
     "runtime": {
       "name": "node",
-      "version": "^24.22.3",
+      "version": "^24.24.0",
       "onFail": "download"
     },
     "packageManager": {
       "name": "pnpm",
-      "version": "12.23.0",
+      "version": "12.31.0",
       "onFail": "download"
     }
   },
@@ -47,10 +47,10 @@
   },
   "devDependencies": {
     "@antfu/eslint-config": "^5.4.1",
-    "@antfu/ni": "^30.6.0",
-    "@types/node": "^22.20.7",
-    "@typescript-eslint/eslint-plugin": "^8.74.0",
-    "@typescript-eslint/parser": "^8.74.0",
+    "@antfu/ni": "^30.7.0",
+    "@types/node": "^22.20.8",
+    "@typescript-eslint/eslint-plugin": "^8.79.0",
+    "@typescript-eslint/parser": "^8.79.0",
     "eslint": "^9.39.5",
     "eslint-plugin-n": "^17.24.0",
     "lint-staged": "^16.4.0",
